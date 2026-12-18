@@ -21,6 +21,12 @@ select,button{font:inherit;font-size:16px;border-radius:10px;border:1px solid va
 footer{display:flex;justify-content:center;align-items:center;gap:22px;padding:12px;border-top:1px solid var(--line)}
 #go{width:76px;height:76px;border-radius:50%;border:0;background:var(--acc);color:#fff;font-weight:700}
 #go.on{background:var(--rec)}
+#tabs{display:flex;gap:6px;padding:8px 14px}#tabs button{flex:1;font-size:14px}#tabs .sel{background:var(--acc);color:#fff;border-color:var(--acc)}
+#kb{flex:1;display:flex;flex-direction:column;padding:8px 16px;gap:8px;overflow:hidden}#kb[hidden]{display:none}
+.tip{margin:0;font-size:14px;color:var(--mute)}
+textarea{font:inherit;font-size:16px;width:100%;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--mute);padding:10px;resize:none}
+#kbEn{flex:1;overflow-y:auto;font-size:1.15em;font-weight:500;border-left:4px solid var(--acc);padding-left:10px;white-space:pre-wrap}
+#log[hidden],footer[hidden]{display:none}
 #st{font-size:14px;color:var(--mute);width:90px;text-align:center}
 </style>
 </head>
@@ -34,6 +40,12 @@ footer{display:flex;justify-content:center;align-items:center;gap:22px;padding:1
   </select>
   <button id="sz" aria-label="Text size">Aa</button>
 </header>
+<nav id="tabs"><button id="tA" class="sel">Auto listen</button><button id="tB">Keyboard mic (backup)</button></nav>
+<section id="kb" hidden>
+  <p class="tip">Tap the box, then tap the <b>🎤 mic on your keyboard</b>. Keep the keyboard set to <b>Bahasa Melayu</b> (hold 🌐 to switch). English appears below as you go.</p>
+  <textarea id="ta" rows="3" placeholder="Malay text appears here…"></textarea>
+  <div id="kbEn"></div>
+</section>
 <div id="log"><p id="hint">Tap <b>Start</b> and point the phone at the speaker.<br>Allow microphone when asked.</p></div>
 <footer>
   <button id="clr">Clear</button>
@@ -93,10 +105,15 @@ async function addFinal(text){
   if(stick)scroll();
 }
 
+let fails=0, cont=true, gotAny=false, restartT=0;
 function startRec(){
-  rec=new SR(); rec.lang=langs()[0]; rec.continuous=true; rec.interimResults=true;
+  if(!on)return;
+  try{rec&&(rec.onend=null,rec.onerror=null,rec.onresult=null,rec.abort())}catch(_){}
+  const r=new SR(); rec=r; r.lang=langs()[0]; r.continuous=cont; r.interimResults=true; r.maxAlternatives=1;
   let pending='';
-  rec.onresult=e=>{
+  r.onstart=()=>{st.textContent='Listening…'};
+  r.onresult=e=>{
+    gotAny=true; fails=0;
     let interim='';
     for(let i=e.resultIndex;i<e.results.length;i++){
       const t=e.results[i][0].transcript;
@@ -104,25 +121,46 @@ function startRec(){
     }
     if(interim){pending=interim;showLive(interim)}
   };
-  rec.onerror=e=>{st.textContent=e.error==='not-allowed'?'Mic blocked':e.error; if(e.error==='not-allowed'||e.error==='service-not-allowed')stop()};
-  rec.onend=()=>{ if(pending){addFinal(pending);pending=''} if(on){try{rec.start()}catch(_){setTimeout(()=>on&&startRec(),300)}} };
-  rec.start();
+  r.onerror=e=>{
+    if(e.error==='not-allowed'||e.error==='service-not-allowed'){st.textContent='Mic blocked';stop();showHelp();return}
+    if(e.error==='language-not-supported'){st.textContent='Malay not supported';stop();showHelp();return}
+    if(e.error!=='no-speech'){fails++; if(!gotAny&&fails>=2)cont=false}
+    st.textContent=(e.error==='no-speech'?'Waiting for speech…':'Reconnecting…');
+  };
+  r.onend=()=>{
+    if(rec!==r)return;
+    if(pending){addFinal(pending);pending=''}
+    if(!on)return;
+    if(fails>=6){st.textContent='Not working';stop();showHelp();return}
+    clearTimeout(restartT); restartT=setTimeout(startRec, fails?700:250);
+  };
+  try{r.start()}catch(e){fails++;clearTimeout(restartT);restartT=setTimeout(startRec,700)}
+}
+function showHelp(){
+  const d=row('');d.querySelector('.ms').textContent='Auto listen is not working on this phone.';
+  d.querySelector('.en').textContent='Tap "Keyboard mic (backup)" at the top. It uses the iPhone keyboard dictation, which works reliably.';scroll();
 }
 
-async function start(){
-  on=true; go.textContent='Stop'; go.classList.add('on'); st.textContent='Listening…';
-  try{startRec()}catch(e){st.textContent='Could not start'}
-  try{wake=await navigator.wakeLock?.request('screen')}catch(_){}
+function start(){
+  on=true; fails=0; gotAny=false; go.textContent='Stop'; go.classList.add('on'); st.textContent='Starting…';
+  startRec();
+  navigator.wakeLock?.request('screen').then(w=>wake=w).catch(()=>{});
 }
 function stop(){
   on=false; go.textContent='Start'; go.classList.remove('on'); st.textContent='Stopped';
-  try{rec&&rec.stop()}catch(_){}
+  clearTimeout(restartT); try{rec&&rec.stop()}catch(_){}
   try{wake&&wake.release()}catch(_){} wake=null;
 }
 go.onclick=()=>on?stop():start();
 $('clr').onclick=()=>{log.innerHTML='';live=null;lastFinal=''};
 $('lang').onchange=()=>{if(on){stop();start()}};
 $('sz').onclick=()=>{size=size>=26?16:size+3;document.body.style.fontSize=size+'px'};
+const tabs=b=>{const k=b==='B';$('tA').classList.toggle('sel',!k);$('tB').classList.toggle('sel',k);$('kb').hidden=!k;log.hidden=k;document.querySelector('footer').hidden=k;if(k){on&&stop();$('ta').focus()}};
+$('tA').onclick=()=>tabs('A');$('tB').onclick=()=>tabs('B');
+const cache=new Map();let kbT=0,kbN=0;
+function chunks(text){const w=text.trim().split(/\s+/).filter(Boolean),out=[];let cur=[];for(const x of w){cur.push(x);if(cur.length>=35||/[.!?]$/.test(x)&&cur.length>=8){out.push(cur.join(' '));cur=[]}}if(cur.length)out.push(cur.join(' '));return out}
+async function kbTr(){const n=++kbN,cs=chunks($('ta').value);const res=[];for(const c of cs){if(!cache.has(c))cache.set(c,await tr(c));if(n!==kbN)return;res.push(cache.get(c))}const el=$('kbEn'),stick=el.scrollHeight-el.scrollTop-el.clientHeight<80;el.textContent=res.join('\n\n');if(stick)el.scrollTop=el.scrollHeight;const ta=$('ta');ta.scrollTop=ta.scrollHeight}
+$('ta').addEventListener('input',()=>{clearTimeout(kbT);kbT=setTimeout(kbTr,600)});
 document.addEventListener('visibilitychange',async()=>{if(on&&document.visibilityState==='visible'){try{wake=await navigator.wakeLock?.request('screen')}catch(_){}}});
 }
 </script>
